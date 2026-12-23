@@ -3,9 +3,10 @@ Monitors several internship boards (SimplifyJobs, the jobright-ai GitHub repos,
 and intern-list.com) for new postings in Software Engineering, Hardware /
 Electrical & Computer Engineering, and Data Science/AI/ML, skips postings that
 require an advanced degree or don't offer sponsorship/require US citizenship,
-and emails only the new matches via Gmail SMTP.
+and emails only the new matches from big-name companies via Gmail SMTP.
 
-Source fetching and filtering lives in sources.py.
+Source fetching and filtering lives in sources.py. The company list lives in
+companies.py.
 """
 import argparse
 import json
@@ -17,6 +18,7 @@ from email.mime.text import MIMEText
 from pathlib import Path
 
 import sources
+from companies import is_big_company
 
 STATE_FILE = Path(__file__).parent / "state.json"
 
@@ -45,7 +47,7 @@ def build_email_body(new_rows: list) -> str:
     for row in new_rows:
         by_category.setdefault(row["category"], []).append(row)
 
-    lines = [f"{len(new_rows)} new internship posting(s) found:\n"]
+    lines = [f"{len(new_rows)} new big-company internship posting(s) found:\n"]
     for category, rows in by_category.items():
         lines.append(f"\n=== {category} ===\n")
         for row in rows:
@@ -58,13 +60,22 @@ def build_email_body(new_rows: list) -> str:
     return "\n".join(lines)
 
 
-def send_email(body: str, new_count: int):
+def build_subject(new_rows: list, max_names: int = 4) -> str:
+    """Name the companies in the subject, so the inbox shows who is hiring."""
+    names = list(dict.fromkeys(row["company"] for row in new_rows))
+    shown = ", ".join(names[:max_names])
+    if len(names) > max_names:
+        shown += f" +{len(names) - max_names} more"
+    return f"[Big Company Internships] {len(new_rows)} new: {shown}"
+
+
+def send_email(body: str, subject: str):
     email_address = os.environ["EMAIL_ADDRESS"]
     email_password = os.environ["EMAIL_PASSWORD"]
     to_email = os.environ.get("TO_EMAIL", email_address)
 
     msg = MIMEText(body)
-    msg["Subject"] = f"[Internship Alert] {new_count} new matching posting(s)"
+    msg["Subject"] = subject
     msg["From"] = email_address
     msg["To"] = to_email
 
@@ -93,10 +104,15 @@ def main():
     print(f"Parsed {len(rows)} eligible rows across all sources.")
 
     seen_ids = load_state()
-    new_rows = [row for row in rows if row["id"] not in seen_ids]
+    unseen = [row for row in rows if row["id"] not in seen_ids]
+    # Smaller companies are still recorded as seen below, just never emailed.
+    new_rows = [row for row in unseen if is_big_company(row["company"])]
+    print(f"{len(unseen)} unseen posting(s), {len(new_rows)} from big companies.")
 
     if args.dry_run:
         print(f"Dry run: {len(new_rows)} posting(s) would be emailed.\n")
+        if new_rows:
+            print(f"Subject: {build_subject(new_rows)}\n")
         for row in new_rows:
             print(f"[{row['category']}] {row['company']} — {row['role']} ({row['location']})")
         return
@@ -114,7 +130,7 @@ def main():
 
     print(f"Found {len(new_rows)} new matching posting(s). Sending email.")
     body = build_email_body(new_rows)
-    send_email(body, len(new_rows))
+    send_email(body, build_subject(new_rows))
 
 
 if __name__ == "__main__":

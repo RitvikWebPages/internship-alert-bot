@@ -2,8 +2,14 @@
 
 Watches several internship boards on a schedule, filters to Software
 Engineering / Hardware / Electrical & Computer Engineering / Data Science, AI &
-Machine Learning roles, and emails you only the postings you haven't seen
-before.
+Machine Learning roles at big-name companies, and emails you only the postings
+you haven't seen before. The email subject names the companies.
+
+## The company list
+
+Only companies in `BIG_COMPANIES` in [companies.py](companies.py) reach your
+inbox. Add or delete a name there to change what you get. Postings from other
+companies are recorded as seen and never emailed.
 
 ## Sources
 
@@ -16,9 +22,11 @@ before.
 | intern-list.com — Engineering and Development › `swe` | Software Engineering |
 | intern-list.com — Engineering and Development › `aiml` | Data Science, AI & Machine Learning |
 
-From SimplifyJobs, postings requiring an advanced degree (🎓) or that don't
-offer sponsorship / require US citizenship (🛂 🇺🇸) are skipped. The other
-feeds don't publish those markers.
+SimplifyJobs is read from its `listings.json` data file, which also covers
+Spring, Fall, Winter and unstated terms that its README leaves out. Only
+postings from the last 7 days count. Postings limited to graduate students, or
+marked as no sponsorship / US citizenship required, are skipped. The other feeds
+don't publish those markers.
 
 ### The electrical/computer engineering filter
 
@@ -42,8 +50,7 @@ aerospace or mechanical role slips through. Matching is on the role title only
 Both jobright GitHub repos and every intern-list view are backed by the same
 jobright job database, so their postings are keyed by the jobright job id and
 collapse into a single alert when the same role appears in more than one feed.
-SimplifyJobs postings are keyed by their `simplify.jobs/p/<id>` link, falling
-back to a hash of company+role+location when a posting has neither.
+SimplifyJobs postings are keyed by their Simplify id.
 
 A source that fails to fetch is logged and skipped rather than aborting the
 run, so one broken feed won't stop the others from alerting.

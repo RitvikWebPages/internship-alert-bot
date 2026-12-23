@@ -13,10 +13,9 @@ one alert when the same role shows up in several of them.
 import hashlib
 import json
 import re
-import urllib.parse
+import time
 
 import requests
-from bs4 import BeautifulSoup
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 TIMEOUT = 30
@@ -134,134 +133,78 @@ def jobright_id(url: str):
 # SimplifyJobs Summer2026-Internships
 # --------------------------------------------------------------------------
 
-SIMPLIFY_README_URL = (
-    "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/README.md"
+# This reads the data file behind the repo's README rather than the README
+# itself. The README only shows Summer roles, so postings whose term is Spring,
+# Fall, Winter or not stated never appeared in it. Ids are the same ones the
+# README links carry, so postings already in state.json are not sent again.
+SIMPLIFY_LISTINGS_URL = (
+    "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships"
+    "/dev/.github/scripts/listings.json"
 )
 
-# Section header keywords (matched case-insensitively against the "## ..." line)
 SIMPLIFY_CATEGORIES = {
-    CATEGORY_SWE: ["software engineering"],
-    CATEGORY_HARDWARE: ["hardware engineering"],
-    CATEGORY_DS_AI: ["data science", "machine learning"],
+    "software": CATEGORY_SWE,
+    "software engineering": CATEGORY_SWE,
+    "hardware": CATEGORY_HARDWARE,
+    "hardware engineering": CATEGORY_HARDWARE,
+    "ai/ml/data": CATEGORY_DS_AI,
+    "data science, ai & machine learning": CATEGORY_DS_AI,
 }
 
-# Skip any row whose company/role text carries one of these: advanced degree
-# required, no sponsorship, US citizenship required.
-BLOCKED_SYMBOLS = ["🎓", "🛂", "🇺🇸"]
+# Older postings are ignored, so a listing that surfaces late isn't sent as new.
+MAX_AGE_DAYS = 7
+
+BLOCKED_SPONSORSHIP = {
+    "does not offer sponsorship",
+    "u.s. citizenship is required",
+}
+
+GRAD_TITLE_RE = re.compile(r"\b(ph\.?d|mba|postdoc\w*|doctoral|master'?s)\b", re.I)
+UNDERGRAD_TITLE_RE = re.compile(r"\b(bs|b\.s\.|bachelor'?s?|undergrad\w*)\b", re.I)
 
 
-def split_sections(markdown: str) -> dict:
-    """Split the README into {header_text: section_body} by '## ' headers."""
-    lines = markdown.splitlines()
-    header_positions = [
-        (i, line) for i, line in enumerate(lines) if line.startswith("## ")
-    ]
-    sections = {}
-    for idx, (line_no, header_line) in enumerate(header_positions):
-        end = (
-            header_positions[idx + 1][0]
-            if idx + 1 < len(header_positions)
-            else len(lines)
-        )
-        sections[header_line] = "\n".join(lines[line_no + 1 : end])
-    return sections
+def is_undergrad_role(role: str, degrees=None) -> bool:
+    """False for postings only open to graduate students. A posting that lists
+    no degree is judged by its title and otherwise kept."""
+    if degrees:
+        return any("bachelor" in d.lower() for d in degrees)
+    return not GRAD_TITLE_RE.search(role) or bool(UNDERGRAD_TITLE_RE.search(role))
 
 
-def match_category(header_line: str):
-    normalized = header_line.lower()
-    for category, keywords in SIMPLIFY_CATEGORIES.items():
-        if all(kw in normalized for kw in keywords):
-            return category
-    return None
-
-
-def parse_location(td) -> str:
-    details = td.find("details")
-    if details:
-        summary = details.find("summary")
-        if summary:
-            summary.extract()
-        for br in details.find_all("br"):
-            br.replace_with(", ")
-        return re.sub(r"\s+", " ", details.get_text()).strip(", ").strip()
-    return td.get_text(strip=True)
-
-
-def parse_application(td):
-    apply_url = None
-    simplify_id = None
-    for a in td.find_all("a", href=True):
-        href = a["href"]
-        m = re.search(r"simplify\.jobs/p/([a-f0-9\-]+)", href)
-        if m:
-            simplify_id = m.group(1)
-        elif apply_url is None:
-            apply_url = href
-    return apply_url, simplify_id
-
-
-def parse_simplify_table(table, category: str) -> list:
+def parse_simplify_listings(listings: list, now: float) -> list:
+    cutoff = now - MAX_AGE_DAYS * 86400
     rows = []
-    last_company = None
-    for tr in table.select("tbody tr"):
-        tds = tr.find_all("td", recursive=False)
-        if len(tds) < 4:
+    for item in listings:
+        if not item.get("active") or not item.get("is_visible", True):
             continue
-        company_td, role_td, location_td = tds[0], tds[1], tds[2]
-        application_td = tds[3]
-        age_td = tds[4] if len(tds) > 4 else None
-
-        company_text = company_td.get_text(strip=True)
-        if company_text in ("↳", ""):
-            company = last_company
-        else:
-            company = company_text.replace("🔥", "").strip()
-            last_company = company
-
-        role_text = role_td.get_text(strip=True)
-        role_clean = "".join(
-            ch for ch in role_text if ch not in BLOCKED_SYMBOLS
-        ).strip()
-
-        if any(sym in company_text or sym in role_text for sym in BLOCKED_SYMBOLS):
+        if item.get("date_posted", 0) < cutoff:
             continue
-
-        location = parse_location(location_td)
-        apply_url, simplify_id = parse_application(application_td)
-        age = age_td.get_text(strip=True) if age_td else ""
-
-        row_id = simplify_id or stable_id(company, role_clean, location, apply_url)
-
+        category = SIMPLIFY_CATEGORIES.get((item.get("category") or "").lower())
+        if not category:
+            continue
+        if (item.get("sponsorship") or "").lower() in BLOCKED_SPONSORSHIP:
+            continue
+        role = (item.get("title") or "").strip()
+        if not is_undergrad_role(role, item.get("degrees")):
+            continue
         rows.append(
             {
-                "id": row_id,
+                "id": item["id"],
                 "category": category,
-                "company": company,
-                "role": role_clean,
-                "location": location,
-                "apply_url": apply_url or "",
-                "age": age,
+                "company": (item.get("company_name") or "").strip(),
+                "role": role,
+                "location": ", ".join(item.get("locations") or []),
+                "apply_url": item.get("url") or "",
+                "age": "",
             }
         )
     return rows
 
 
 def fetch_simplify() -> list:
-    resp = requests.get(SIMPLIFY_README_URL, timeout=TIMEOUT)
+    resp = requests.get(SIMPLIFY_LISTINGS_URL, timeout=TIMEOUT)
     resp.raise_for_status()
-    sections = split_sections(resp.text)
-
-    all_rows = []
-    for header_line, body in sections.items():
-        category = match_category(header_line)
-        if not category:
-            continue
-        soup = BeautifulSoup(body, "html.parser")
-        table = soup.find("table")
-        if not table:
-            continue
-        all_rows.extend(parse_simplify_table(table, category))
-    return all_rows
+    return parse_simplify_listings(resp.json(), time.time())
 
 
 # --------------------------------------------------------------------------
