@@ -294,7 +294,9 @@ def fetch_jobright_repo(repo: str, category: str, role_filter=None) -> list:
 # page itself displays.
 
 INTERN_LIST_BASE = "app742LMLO7tQP9dO"
-AIRTABLE_URL_RE = re.compile(r'urlWithParams:\s*"([^"]+)"')
+# Airtable's prefetch script has defined this both as an object key
+# (`urlWithParams: "..."`) and as a variable (`var urlWithParams = "..."`).
+AIRTABLE_URL_RE = re.compile(r'urlWithParams\s*[:=]\s*"([^"]+)"')
 AIRTABLE_HEADERS_RE = re.compile(r"var headers = (\{.*?\});")
 JS_UNICODE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
@@ -315,6 +317,11 @@ def fetch_intern_list_view(share_id: str, category: str, role_filter=None) -> li
         raise RuntimeError("could not find the prefetched data call in the embed page")
 
     data_url = "https://airtable.com" + js_unescape(url_match.group(1))
+    # The URL itself asks for a MessagePack reply, and that now wins over the
+    # accept-msgpack header below, so turn it off in the URL as well.
+    data_url = data_url.replace(
+        "allowMsgpackOfResult%22%3Atrue", "allowMsgpackOfResult%22%3Afalse"
+    )
     headers = json.loads(headers_match.group(1))
     # Ask for JSON rather than the msgpack the browser client prefers, and
     # supply the time zone the API requires for date formatting.
